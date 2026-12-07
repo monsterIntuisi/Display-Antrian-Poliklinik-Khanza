@@ -1,75 +1,60 @@
 <?php
 /**
  * API display antrian poli.
- * Produksi : letakkan folder ini di webapps/antrianpoli/  -> memakai ../conf/conf.php
- * Uji lokal: prototype/conf.local.php (dibuat otomatis, jangan diunggah ke server)
  *
- * Panggilan pasien memakai mekanisme yang sama dengan
+ * GET  api.php?action=meta[&display=D01]     identitas RS, logo, setting, status login
+ * GET  api.php?action=status[&display=D01]   poli + panggilan terakhir + daftar menunggu
+ * GET  api.php?action=session                status login operator + token CSRF
+ * POST api.php?action=panggil                panggil pasien (wajib login + CSRF)
+ *
+ * Panggilan memakai mekanisme yang sama dengan
  * src/simrskhanza/DlgKasirRalan.java -> BtnPanggilPasienActionPerformed():
  *   1. ambil no_reg / nm_pasien / nm_poli dari reg_periksa + pasien
  *   2. cari kd_display dari antrian_poli_display berdasarkan kd_poli
- *   3. INSERT INTO antrian_panggil_ralan
- *
- * GET  api.php?action=meta&display=D01
- * GET  api.php?action=status&display=D01
- * POST api.php?action=panggil   {"no_rawat":"2026/12/07/000005","display":"D01"}
+ *   3. INSERT INTO antrian_panggil_ralan (+ audit bila tabelnya ada)
  */
 declare(strict_types=1);
-date_default_timezone_set('Asia/Jakarta');
-header('Content-Type: application/json; charset=utf-8');
-header('Cache-Control: no-store, no-cache, must-revalidate');
-header('Pragma: no-cache');
+require __DIR__ . '/inc/bootstrap.php';
 
-$prodConf = __DIR__ . '/../conf/conf.php';
-if (is_file($prodConf)) {
-    require_once $prodConf;
-} else {
-    require_once __DIR__ . '/conf.local.php';
+$SEC    = is_array($CONFIG['security'] ?? null) ? $CONFIG['security'] : [];
+$action = (string)($_GET['action'] ?? 'status');
+$method = (string)($_SERVER['REQUEST_METHOD'] ?? 'GET');
+
+/* ---------- display ---------- */
+$display = strtoupper(trim((string)($_GET['display'] ?? $_POST['display'] ?? '')));
+if ($display === '') {
+    $display = strtoupper(trim((string)($CONFIG['display'] ?? '')));
 }
-
-$config = is_file(__DIR__ . '/config.php') ? (array)require __DIR__ . '/config.php' : [];
-
-function out(array $payload, int $code = 200): void {
-    http_response_code($code);
-    echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    exit;
-}
-function fail(string $message, int $code = 400, string $errorCode = ''): void {
-    out(['ok' => false, 'error' => $message, 'code' => $errorCode], $code);
+if ($display === '' || !preg_match('/^[A-Z0-9_-]{1,10}$/', $display)) {
+    json_fail('Kode display belum diatur. Isi "display" di config.php atau buka dengan ?display=D01.', 400, 'display_missing');
 }
 
 try {
-    $kon = bukakoneksi();
+    $kon = db();
 } catch (Throwable $e) {
-    fail('Koneksi database gagal: ' . $e->getMessage(), 500);
+    log_error('koneksi: ' . $e->getMessage());
+    json_fail('Koneksi database gagal. Hubungi administrator.', 500, 'db');
 }
-mysqli_set_charset($kon, 'utf8mb4');
 
-/* ---------- parameter display ---------- */
-$display = strtoupper(trim((string)($_GET['display'] ?? $_POST['display'] ?? '')));
-if ($display === '') {
-    $display = strtoupper(trim((string)($config['display'] ?? '')));
-}
-if ($display === '' || !preg_match('/^[A-Z0-9_-]{1,10}$/', $display)) {
-    fail('Kode display belum diatur. Isi "display" di config.php atau buka dengan ?display=D01.', 400, 'display_missing');
-}
 $dEsc = mysqli_real_escape_string($kon, $display);
 $res  = mysqli_query($kon, "SELECT kd_display, nm_display FROM antrian_display WHERE kd_display='$dEsc'");
 if (!$res || mysqli_num_rows($res) === 0) {
-    fail("Display '$display' belum terdaftar. Tambahkan lebih dulu di mapping.php.", 404, 'display_unknown');
+    json_fail("Display '$display' belum terdaftar. Tambahkan lebih dulu di mapping.php.", 404, 'display_unknown');
 }
 $displayRow = mysqli_fetch_assoc($res);
 
-$action = (string)($_GET['action'] ?? 'status');
+$op          = operator();
+$needLogin   = !empty($SEC['require_login']);
+$callAllowed = !empty($SEC['allow_display_call']);
 
-/* ---------- meta: identitas RS, running text ---------- */
+/* ---------- meta ---------- */
 if ($action === 'meta') {
     $hospital = ['name' => '', 'logo' => ''];
     $r = mysqli_query($kon, "SELECT nama_instansi, logo FROM setting LIMIT 1");
     if ($r && ($row = mysqli_fetch_assoc($r))) {
         $hospital['name'] = (string)$row['nama_instansi'];
         if (!empty($row['logo'])) {
-            $info = @getimagesizefromstring($row['logo']);
+            $info = @getimagesizefromstring((string)$row['logo']);
             $mime = $info['mime'] ?? 'image/png';
             $hospital['logo'] = 'data:' . $mime . ';base64,' . base64_encode($row['logo']);
         }
@@ -79,29 +64,49 @@ if ($action === 'meta') {
     if ($r && ($row = mysqli_fetch_assoc($r))) {
         $runtext = trim((string)$row['teks']);
     }
-    out([
+
+    json_out([
         'ok' => true,
         'display' => $displayRow,
         'hospital' => $hospital,
         'runtext' => $runtext,
         'settings' => [
-            'poll_ms' => max(1000, (int)($config['poll_ms'] ?? 3000)),
-            'max_poli' => max(1, min(4, (int)($config['max_poli'] ?? 4))),
-            'max_rows' => max(1, min(20, (int)($config['max_rows'] ?? 10))),
-            'scroll_row_ms' => max(600, min(6000, (int)($config['scroll_row_ms'] ?? 1500))),
-            'default_poli' => array_values(array_filter((array)($config['default_poli'] ?? []), 'is_string')),
+            'poll_ms' => max(1000, (int)($CONFIG['poll_ms'] ?? 3000)),
+            'max_poli' => max(1, min(4, (int)($CONFIG['max_poli'] ?? 4))),
+            'max_rows' => max(1, min(20, (int)($CONFIG['max_rows'] ?? 10))),
+            'scroll_row_ms' => max(600, min(6000, (int)($CONFIG['scroll_row_ms'] ?? 1500))),
+            'default_poli' => array_values(array_filter((array)($CONFIG['default_poli'] ?? []), 'is_string')),
             'speech' => [
-                'rate'   => isset($config['speech']['rate']) ? (float)$config['speech']['rate'] : 0.92,
-                'repeat' => max(1, min(3, (int)($config['speech']['repeat'] ?? 2))),
-                'chime'  => !isset($config['speech']['chime']) || (bool)$config['speech']['chime'],
+                'rate'   => isset($CONFIG['speech']['rate']) ? (float)$CONFIG['speech']['rate'] : 0.92,
+                'repeat' => max(1, min(3, (int)($CONFIG['speech']['repeat'] ?? 2))),
+                'chime'  => !isset($CONFIG['speech']['chime']) || (bool)$CONFIG['speech']['chime'],
             ],
-            'accents' => array_values((array)($config['accents'] ?? [])),
-            'ticker_fallback' => (string)($config['ticker_fallback'] ?? ''),
+            'accents' => array_values((array)($CONFIG['accents'] ?? [])),
+            'ticker_fallback' => (string)($CONFIG['ticker_fallback'] ?? ''),
+        ],
+        'auth' => [
+            'required' => $needLogin,
+            'allowed' => $callAllowed,
+            'operator' => $op['nama'] ?? null,
+            'csrf' => csrf_token(),
+            'login_url' => 'login.php',
+            'logout_url' => 'logout.php',
         ],
     ]);
 }
 
-/* ---------- status: poli + panggilan terakhir + daftar menunggu ---------- */
+/* ---------- session ---------- */
+if ($action === 'session') {
+    json_out([
+        'ok' => true,
+        'required' => $needLogin,
+        'allowed' => $callAllowed,
+        'operator' => $op['nama'] ?? null,
+        'csrf' => csrf_token(),
+    ]);
+}
+
+/* ---------- status ---------- */
 if ($action === 'status') {
     $polis = [];
     $order = [];
@@ -116,7 +121,10 @@ if ($action === 'status') {
             GROUP BY pk.kd_poli, pk.nm_poli
             ORDER BY pk.nm_poli";
     $r = mysqli_query($kon, $sql);
-    if (!$r) fail('Query daftar poli gagal: ' . mysqli_error($kon), 500);
+    if (!$r) {
+        log_error('query poli: ' . mysqli_error($kon));
+        json_fail('Gagal memuat daftar poli.', 500, 'query');
+    }
     while ($row = mysqli_fetch_assoc($r)) {
         $kd = $row['kd_poli'];
         $order[] = $kd;
@@ -129,7 +137,7 @@ if ($action === 'status') {
         ];
     }
     if (!$polis) {
-        out(['ok' => true, 'polis' => [], 'server' => date('Y-m-d H:i:s')]);
+        json_out(['ok' => true, 'polis' => [], 'server' => date('c')]);
     }
 
     /* panggilan terakhir per poli, hanya untuk display ini, hari ini */
@@ -142,7 +150,10 @@ if ($action === 'status') {
                 GROUP BY nm_poli
             ) m ON m.mid = t.id";
     $r = mysqli_query($kon, $sql);
-    if (!$r) fail('Query panggilan gagal: ' . mysqli_error($kon), 500);
+    if (!$r) {
+        log_error('query panggilan: ' . mysqli_error($kon));
+        json_fail('Gagal memuat panggilan terakhir.', 500, 'query');
+    }
     while ($row = mysqli_fetch_assoc($r)) {
         foreach ($polis as $kd => $p) {
             if ($p['nm'] === $row['nm_poli']) {
@@ -157,9 +168,7 @@ if ($action === 'status') {
         }
     }
 
-    /* daftar menunggu: stts Belum; yang sudah dipanggil tetap tampil
-       sampai statusnya diubah menjadi Sudah di Kasir Ralan.
-       Hanya pasien yang sedang tampil di nomor besar yang tidak diulang. */
+    /* daftar menunggu: stts Belum, termasuk pasien yang sudah pernah dipanggil */
     $in = implode(',', array_map(
         fn($kd) => "'" . mysqli_real_escape_string($kon, $kd) . "'",
         array_keys($polis)
@@ -177,7 +186,10 @@ if ($action === 'status') {
             ORDER BY r.kd_poli, r.no_reg + 0, r.jam_reg
             LIMIT 1000";
     $r = mysqli_query($kon, $sql);
-    if (!$r) fail('Query daftar tunggu gagal: ' . mysqli_error($kon), 500);
+    if (!$r) {
+        log_error('query tunggu: ' . mysqli_error($kon));
+        json_fail('Gagal memuat daftar tunggu.', 500, 'query');
+    }
     while ($row = mysqli_fetch_assoc($r)) {
         $kd = $row['kd_poli'];
         if (!isset($polis[$kd])) continue;
@@ -194,20 +206,30 @@ if ($action === 'status') {
 
     $list = [];
     foreach ($order as $kd) $list[] = $polis[$kd];
-    out(['ok' => true, 'polis' => $list, 'server' => date('Y-m-d H:i:s')]);
+    json_out(['ok' => true, 'polis' => $list, 'server' => date('c')]);
 }
 
-/* ---------- panggil: replika BtnPanggilPasienActionPerformed ---------- */
+/* ---------- panggil ---------- */
 if ($action === 'panggil') {
-    if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-        fail('Gunakan POST untuk memanggil pasien.', 405);
+    if ($method !== 'POST') {
+        json_fail('Gunakan POST untuk memanggil pasien.', 405, 'method');
     }
+    if (!$callAllowed) {
+        json_fail('Panggilan dari layar dinonaktifkan. Panggil dari Kasir Ralan.', 403, 'disabled');
+    }
+    if ($needLogin) {
+        require_operator();
+    }
+    require_csrf();
+    throttle_call($display);
+
     $body = json_decode((string)file_get_contents('php://input'), true);
     if (!is_array($body)) $body = $_POST;
     $noRawat = trim((string)($body['no_rawat'] ?? ''));
     if (!preg_match('#^\d{4}/\d{2}/\d{2}/\d{6}$#', $noRawat)) {
-        fail('no_rawat tidak valid.', 400, 'bad_no_rawat');
+        json_fail('no_rawat tidak valid.', 400, 'bad_no_rawat');
     }
+
     $e = mysqli_real_escape_string($kon, $noRawat);
     $r = mysqli_query($kon, "SELECT r.no_rawat, r.no_reg, r.kd_poli, r.kd_dokter, r.stts,
                                     p.nm_pasien, pk.nm_poli
@@ -217,19 +239,19 @@ if ($action === 'panggil') {
                              WHERE r.no_rawat = '$e' AND r.tgl_registrasi = CURDATE()
                              LIMIT 1");
     if (!$r || !($reg = mysqli_fetch_assoc($r))) {
-        fail('Pasien tidak ditemukan pada registrasi hari ini.', 404, 'reg_not_found');
+        json_fail('Pasien tidak ditemukan pada registrasi hari ini.', 404, 'reg_not_found');
     }
     if ($reg['stts'] !== 'Belum') {
-        fail("Pasien sudah berstatus '{$reg['stts']}', tidak bisa dipanggil.", 409, 'not_waiting');
+        json_fail("Pasien sudah berstatus '{$reg['stts']}', tidak bisa dipanggil.", 409, 'not_waiting');
     }
 
-    /* kd_display dari mapping poli — persis seperti aplikasi kasir */
+    /* kd_display dari mapping poli — sama seperti aplikasi kasir */
     $ke = mysqli_real_escape_string($kon, (string)$reg['kd_poli']);
     $r = mysqli_query($kon, "SELECT kd_display FROM antrian_poli_display WHERE kd_poli='$ke' LIMIT 1");
     $kdDisplay = ($r && ($row = mysqli_fetch_assoc($r))) ? (string)$row['kd_display'] : '';
     if ($kdDisplay === '') {
-        fail('Poli ini belum dikonfigurasi ke display manapun. Silahkan atur di mapping.php terlebih dahulu.',
-             409, 'no_mapping');
+        json_fail('Poli ini belum dikonfigurasi ke display manapun. Silahkan atur di mapping.php terlebih dahulu.',
+            409, 'no_mapping');
     }
 
     $stmt = mysqli_prepare($kon,
@@ -240,22 +262,34 @@ if ($action === 'panggil') {
     $nmPoli   = (string)$reg['nm_poli'];
     mysqli_stmt_bind_param($stmt, 'sssss', $noRawat, $nmPasien, $noReg, $nmPoli, $kdDisplay);
     if (!mysqli_stmt_execute($stmt)) {
-        fail('Gagal menyimpan panggilan: ' . mysqli_stmt_error($stmt), 500);
+        log_error('insert panggilan: ' . mysqli_stmt_error($stmt));
+        json_fail('Gagal menyimpan panggilan. Hubungi administrator.', 500, 'insert');
     }
     $id = mysqli_insert_id($kon);
     mysqli_stmt_close($stmt);
 
-    out([
+    $oleh = $op['nama'] ?? 'Layar';
+    if (!empty($SEC['audit'])) {
+        audit_call([
+            'kd_poli' => $reg['kd_poli'],
+            'no_rawat' => $noRawat,
+            'no_reg' => $noReg,
+            'nm_pasien' => $nmPasien,
+        ], $display, $oleh);
+    }
+
+    json_out([
         'ok' => true,
         'id' => (int)$id,
         'no' => $noReg,
         'nm' => $nmPasien,
         'nm_poli' => $nmPoli,
         'kd_display' => $kdDisplay,
+        'oleh' => $oleh,
         'warning' => $kdDisplay === $display
             ? null
             : "Poli ini terhubung ke display $kdDisplay, bukan $display.",
     ]);
 }
 
-fail('Aksi tidak dikenal: ' . $action, 400, 'bad_action');
+json_fail('Aksi tidak dikenal.', 400, 'bad_action');

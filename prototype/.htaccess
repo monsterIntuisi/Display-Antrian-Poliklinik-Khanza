@@ -1,0 +1,17 @@
+# Header keamanan untuk berkas statis (index.html) dan seluruh folder.
+# api.php/login/logout.php juga mengirim header yang sama lewat inc/bootstrap.php.
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "DENY"
+    Header always set Referrer-Policy "no-referrer"
+    Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+</IfModule>
+
+# Jangan sajikan berkas konfigurasi/SQL secara langsung.
+<FilesMatch "\.(sql|md)$">
+    Require all denied
+</FilesMatch>
+<Files "config.php">
+    Require all denied
+</Files>

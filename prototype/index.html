@@ -66,6 +66,20 @@ body::before{
   display:grid;place-items:center;transition:.18s;
 }
 .icon-btn:hover{background:rgba(148,163,184,.16);border-color:rgba(148,163,184,.3)}
+.auth{display:flex;align-items:center;gap:9px;margin-right:4px}
+.auth-user{font-size:12px;color:var(--muted);letter-spacing:.03em;white-space:nowrap;max-width:180px;overflow:hidden;text-overflow:ellipsis}
+.auth-link{
+  font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#cfe1f7;text-decoration:none;
+  border:1px solid var(--line);border-radius:9px;padding:8px 11px;background:rgba(148,163,184,.07);
+  cursor:pointer;font-family:inherit;white-space:nowrap;
+}
+.auth-link:hover{background:rgba(148,163,184,.16)}
+body.idle{cursor:none}
+.board.locked .call{display:none}
+.board.locked .row{cursor:default}
+.icon-btn:focus-visible,.call:focus-visible,.auth-link:focus-visible,.row:focus-visible{
+  outline:2px solid #7dd3fc;outline-offset:2px;
+}
 
 /* ---------- board ---------- */
 .board{flex:1 1 auto;min-height:0;display:flex;gap:14px}
@@ -203,7 +217,21 @@ body.offline .poll{color:#f87171}
   padding:0 14px;overflow:hidden;
 }
 .live{display:flex;align-items:center;gap:7px;font-size:11px;letter-spacing:.22em;color:#f87171;flex:0 0 auto}
-.live i{width:7px;height:7px;border-radius:50%;background:#f87171;box-shadow:0 0 10px #f87171;animation:blink 1.6s infinite}
+.live i{width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 10px currentColor;animation:blink 1.6s infinite}
+.live.online{color:#34d399}
+.live.connecting{color:#8da0bf}
+.live.stale{color:#fbbf24}
+.live.offline{color:#f87171}
+.loading{
+  flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+  color:var(--muted);font-size:14px;letter-spacing:.06em;border:1px dashed rgba(148,163,184,.25);border-radius:18px;
+}
+.loading .spin{width:26px;height:26px;border-radius:50%;border:2px solid rgba(148,163,184,.25);border-top-color:#34d399;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion: reduce){
+  .rows.scrolling .rows-inner{animation:none}
+  .num{filter:none}
+}
 @keyframes blink{50%{opacity:.25}}
 .ticker{flex:1 1 auto;overflow:hidden;white-space:nowrap;mask-image:linear-gradient(90deg,transparent,#000 4%,#000 96%,transparent)}
 .ticker div{display:inline-block;padding-left:100%;font-size:13px;color:#a8b8d1;letter-spacing:.04em;animation:slide 45s linear infinite}
@@ -259,6 +287,12 @@ body.offline .poll{color:#f87171}
       </div>
     </div>
     <div class="topbar-right">
+      <div class="auth" id="authArea">
+        <span class="auth-user" id="authUser" hidden></span>
+        <span class="auth-user" id="modeNote" hidden>Hanya tampilan</span>
+        <a class="auth-link" id="authLogin" href="login.php" hidden>Masuk operator</a>
+        <button class="auth-link" id="btnLogout" type="button" hidden>Keluar</button>
+      </div>
       <div class="clock">
         <strong id="clockTime">00:00:00</strong>
         <span id="clockDate">—</span>
@@ -271,7 +305,7 @@ body.offline .poll{color:#f87171}
   <main class="board" id="board" data-count="4"></main>
 
   <footer class="tickerbar">
-    <div class="live"><i></i>LIVE</div>
+    <div class="live connecting" id="connState"><i></i><span id="connText">MENGHUBUNGKAN</span></div>
     <div class="ticker"><div id="tickerText">Selamat datang, mohon menunggu nomor antrian Anda dipanggil. Harap memperhatikan nomor dan nama yang tertera pada layar.</div></div>
     <div class="poll" id="pollLabel">Mode contoh &middot; data statis</div>
   </footer>
@@ -367,13 +401,19 @@ let seenCall = {};              // kd -> id panggilan yang sudah diumumkan
 let lastSig = '';
 const speechQ = []; let speaking = false;
 
+let AUTH = { allowed:true, required:true, operator:null, csrf:'', login_url:'login.php', logout_url:'logout.php' };
+let clockSkew = 0, lastOk = 0;
+const REDUCED = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+const canCall = () => !LIVE ? true : (!!AUTH.allowed && (!AUTH.required || !!AUTH.operator));
+
 /* ---------------- render ---------------- */
 const board = document.getElementById('board');
 const esc = s => String(s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 function rowHtml(x){
   const tag = x.dipanggil ? '<i>sudah dipanggil</i>' : '';
-  return `<div class="row${x.dipanggil?' prev':''}" data-no="${esc(x.no)}"${x.no_rawat?` data-row="${esc(x.no_rawat)}"`:''} title="Klik untuk memanggil pasien ini">`+
+  const title = canCall() ? 'Klik untuk memanggil pasien ini' : 'Hanya tampilan — masuk operator untuk memanggil';
+  return `<div class="row${x.dipanggil?' prev':''}" data-no="${esc(x.no)}"${x.no_rawat?` data-row="${esc(x.no_rawat)}"`:''} title="${title}">`+
          `<span class="rno">${esc(x.no)}</span><span class="rnm">${esc(x.nm)}${tag}</span></div>`;
 }
 function rowSliceHtml(kd, start, count){
@@ -396,12 +436,13 @@ function render(){
     const q = queueState[kd] || {called:null, waiting:[]};
     const called = q.called;
     const w = q.waiting || [];
-    const scrolling = w.length > maxRows();
+    const scrolling = w.length > maxRows() && !REDUCED;
+    const rowsShown = REDUCED ? w.slice(0, maxRows()) : w;
     if(scrolling) scrollStart[kd] = 0;
     const rowsInner = !w.length
       ? '<div class="empty">Tidak ada antrian menunggu</div>'
       : '<div class="rows-inner">'+
-          '<div class="rows-group">'+(scrolling ? rowSliceHtml(kd, 0, maxRows()) : w.map(rowHtml).join(''))+'</div>'+
+          '<div class="rows-group">'+(scrolling ? rowSliceHtml(kd, 0, maxRows()) : rowsShown.map(rowHtml).join(''))+'</div>'+
           (scrolling ? '<div class="rows-group" aria-hidden="true">'+rowSliceHtml(kd, maxRows(), maxRows())+'</div>' : '')+
         '</div>';
     return `
@@ -453,7 +494,8 @@ function fitRows(el){
   const scrolling = el.classList.contains('scrolling');
   const cols = (!scrolling && board.dataset.count==='1') ? 2 : 1;
   const perCol = scrolling ? maxRows() : Math.ceil(rows.length/cols);
-  const cap = board.dataset.count==='1' ? 46 : board.dataset.count==='2' ? 34 : 28;
+  const uiScale = Math.max(0.7, Math.min(3, innerHeight / 1080));
+  const cap = (board.dataset.count==='1' ? 46 : board.dataset.count==='2' ? 34 : 28) * uiScale;
   let fs = Math.max(10.5, Math.min(cap,
     scrolling ? (el.clientHeight/maxRows())*0.66 : el.clientHeight/perCol/1.35));
   applyRows(el, fs);
@@ -578,6 +620,10 @@ function done(kd){
 
 /* panggil pasien berikutnya (tombol Panggil / tombol angka 1-4) */
 async function callNext(kd){
+  if(!canCall()){
+    toast(AUTH.allowed ? 'Masuk sebagai operator untuk memanggil pasien.' : 'Panggilan dari layar dinonaktifkan.');
+    return;
+  }
   const q = queueState[kd];
   if(!q) return;
   // boleh memanggil pasien berikutnya walau pengumuman sebelumnya masih berbunyi;
@@ -605,6 +651,7 @@ async function callNext(kd){
 }
 /* panggil pasien tertentu dengan mengklik namanya di daftar */
 async function callPatient(kd, noRawat, no){
+  if(!canCall()) return;
   const q = queueState[kd];
   if(!q) return;
   if(Date.now() - (lastPost[kd] || 0) < 1500) return;
@@ -618,6 +665,7 @@ async function callPatient(kd, noRawat, no){
 }
 /* panggil ulang nomor yang sedang tampil */
 async function callAgain(kd){
+  if(!canCall()) return;
   const q = queueState[kd];
   if(!q || !q.called || calls[kd]) return;
   if(LIVE){ return liveCall(kd, q.called); }
@@ -630,13 +678,18 @@ function shake(kd){
 /* panggil lewat mekanisme SIMRS: INSERT antrian_panggil_ralan (sama dengan DlgKasirRalan) */
 async function liveCall(kd, target){
   try{
-    const r = await fetch('api.php?action=panggil&display=' + encodeURIComponent(DISPLAY), {
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({no_rawat: target.no_rawat, display: DISPLAY})
-    });
-    const d = await r.json().catch(()=>({ok:false, error:'Balasan server tidak valid.'}));
-    if(!d.ok){ toast(d.error || 'Gagal memanggil pasien.'); return; }
+    const d = await apiPost('panggil', {no_rawat: target.no_rawat, display: DISPLAY});
+    if(d && d._status === 401){
+      applyAuth({operator:null});
+      toast('Sesi operator berakhir. Silakan masuk kembali.');
+      return;
+    }
+    if(d && d._status === 419){
+      await refreshAuth();
+      toast('Token keamanan diperbarui. Silakan klik panggil sekali lagi.');
+      return;
+    }
+    if(!d || !d.ok){ toast((d && d.error) || 'Gagal memanggil pasien.'); return; }
     if(d.warning) toast(d.warning, 7000);
     await poll();
   }catch(e){
@@ -684,17 +737,22 @@ board.addEventListener('animationiteration', e=>{
 
 document.addEventListener('keydown', e=>{
   if(e.key==='Escape'){ closeDrawer(); return; }
-  if(/^[1-4]$/.test(e.key) && shown[+e.key-1]) callNext(shown[+e.key-1]);
+  if(/^[1-4]$/.test(e.key) && shown[+e.key-1] && canCall()) callNext(shown[+e.key-1]);
   if(e.key==='f'||e.key==='F') toggleFull();
 });
 
 /* ---------------- jam & tanggal ---------------- */
 function tick(){
-  const d=new Date();
+  const d=new Date(Date.now()+clockSkew);
   document.getElementById('clockTime').textContent =
     d.toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',second:'2-digit'}).replace(/\./g,':');
   document.getElementById('clockDate').textContent =
     d.toLocaleDateString('id-ID',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+  if(LIVE && lastOk){
+    if(document.body.classList.contains('offline')) setConn('offline');
+    else if(Date.now() - lastOk > (Number(CFG.poll_ms) || 3000) * 2.5) setConn('stale');
+    else setConn('online');
+  }
 }
 tick(); setInterval(tick,1000);
 
@@ -746,6 +804,9 @@ document.getElementById('btnFull').onclick=toggleFull;
 /* ---------------- ukuran dinamis saat window berubah ---------------- */
 let rt;
 addEventListener('resize', ()=>{ clearTimeout(rt); rt=setTimeout(fitAll,150); });
+if('ResizeObserver' in window){
+  new ResizeObserver(()=>{ clearTimeout(rt); rt=setTimeout(fitAll,120); }).observe(document.querySelector('.app'));
+}
 
 /* ================= mode data: contoh (file://) atau SIMRS (http) ================= */
 function startMock(){
@@ -770,6 +831,61 @@ async function getJSON(params){
   const d = await r.json().catch(()=>null);
   if(!d) throw new Error('Balasan server tidak valid');
   return d;
+}
+async function apiPost(action, payload){
+  const r = await fetch(apiUrl({action, display:DISPLAY}), {
+    method:'POST',
+    headers:{'Content-Type':'application/json','X-CSRF-Token':AUTH.csrf || ''},
+    body: JSON.stringify(payload)
+  });
+  const d = await r.json().catch(()=>({ok:false, error:'Balasan server tidak valid.'}));
+  d._status = r.status;
+  return d;
+}
+async function refreshAuth(){
+  try{
+    const d = await getJSON({action:'session'});
+    if(d && d.ok){
+      applyAuth({required:d.required, allowed:d.allowed, operator:d.operator, csrf:d.csrf});
+    }
+  }catch(e){ /* biarkan; pengguna diminta login ulang */ }
+}
+function applyAuth(a){
+  if(a && typeof a === 'object') AUTH = Object.assign(AUTH, a);
+  const locked = !canCall();
+  board.classList.toggle('locked', locked);
+  const user = document.getElementById('authUser');
+  const login = document.getElementById('authLogin');
+  const out = document.getElementById('btnLogout');
+  const note = document.getElementById('modeNote');
+  if(!user || !login || !out) return;
+  if(note) note.hidden = !!AUTH.allowed;
+  if(AUTH.operator){
+    user.textContent = 'Operator: ' + AUTH.operator;
+    user.hidden = false;
+    login.hidden = true;
+    out.hidden = false;
+  }else{
+    user.hidden = true;
+    out.hidden = true;
+    login.hidden = !AUTH.allowed || !AUTH.required;
+    login.href = (AUTH.login_url || 'login.php') + (DISPLAY ? '?display=' + encodeURIComponent(DISPLAY) : '');
+  }
+}
+function setConn(state){
+  const el = document.getElementById('connState'), txt = document.getElementById('connText');
+  if(!el || !txt) return;
+  el.className = 'live ' + state;
+  txt.textContent = ({online:'LIVE', stale:'TERTUNDA', offline:'TERPUTUS', connecting:'MENGHUBUNGKAN'})[state] || 'LIVE';
+}
+function applyServerTime(iso){
+  if(!iso) return;
+  const t = Date.parse(iso);
+  if(!Number.isNaN(t)) clockSkew = t - Date.now();
+}
+function showLoading(){
+  board.dataset.count = '1';
+  board.innerHTML = '<div class="loading"><div class="spin"></div><span>Memuat data antrian…</span></div>';
 }
 
 function applyMeta(m){
@@ -796,6 +912,7 @@ function applyMeta(m){
     KEY = 'antrianPoli.shown.v1.' + DISPLAY;
     if(m.display.nm) document.title = 'Antrian · ' + m.display.nm;
   }
+  if(m.auth) applyAuth(m.auth);
 }
 
 function applyStatus(d){
@@ -848,12 +965,17 @@ async function poll(){
   try{
     const d = await getJSON({action:'status', display:DISPLAY, _:Date.now()});
     if(!d.ok) throw new Error(d.error || 'Status gagal dimuat');
+    applyServerTime(d.server);
     applyStatus(d);
+    lastOk = Date.now();
     document.body.classList.remove('offline');
-    document.getElementById('pollLabel').textContent = `Sumber: SIMRS · refresh ${Math.round((CFG.poll_ms || 3000)/1000)}s`;
+    setConn('online');
+    document.getElementById('pollLabel').textContent = 'Sumber: SIMRS · ' +
+      new Date(Date.now() + clockSkew).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
     return true;
   }catch(e){
     document.body.classList.add('offline');
+    setConn('offline');
     document.getElementById('pollLabel').textContent = 'Terputus · mencoba lagi…';
     console.warn('poll gagal:', e.message);
     return false;
@@ -877,11 +999,12 @@ function toast(msg, ms=4500){
 
 async function boot(){
   if(!IS_HTTP){ startMock(); return; }
+  showLoading();
   try{
     const meta = await getJSON({action:'meta', display:DISPLAY});
     if(!meta.ok) throw new Error(meta.error || 'Data display gagal dimuat');
-    applyMeta(meta);
     LIVE = true;
+    applyMeta(meta);
     const ok = await poll();
     if(!ok && !board.children.length){
       showFatal('Gagal memuat data antrian dari server.<br><small>Periksa koneksi database dan kode display.</small>');
@@ -892,6 +1015,40 @@ async function boot(){
     showFatal('Gagal memuat data antrian.<br><small>' + esc(e.message) + '</small>');
   }
 }
+
+/* ---------------- kiosk: kursor, layar tetap menyala, keluar ---------------- */
+let idleT;
+function idleReset(){
+  document.body.classList.remove('idle');
+  clearTimeout(idleT);
+  idleT = setTimeout(()=>document.body.classList.add('idle'), 3000);
+}
+['mousemove','mousedown','keydown','touchstart'].forEach(ev=>addEventListener(ev, idleReset, {passive:true}));
+idleReset();
+
+async function keepAwake(){
+  try{
+    if('wakeLock' in navigator && document.visibilityState === 'visible'){
+      await navigator.wakeLock.request('screen');
+    }
+  }catch(e){ /* tidak didukung / butuh HTTPS; abaikan */ }
+}
+document.addEventListener('visibilitychange', ()=>{
+  if(document.visibilityState === 'visible'){ keepAwake(); if(LIVE) poll(); }
+});
+keepAwake();
+
+document.getElementById('btnLogout').addEventListener('click', async ()=>{
+  try{
+    await fetch('logout.php', {
+      method:'POST',
+      headers:{'X-CSRF-Token':AUTH.csrf || '', 'Content-Type':'application/x-www-form-urlencoded'},
+      body:'display=' + encodeURIComponent(DISPLAY)
+    });
+  }catch(e){ /* tetap muat ulang */ }
+  location.reload();
+});
+
 boot();
 </script>
 </body>
