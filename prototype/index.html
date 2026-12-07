@@ -1,0 +1,898 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Display Antrian Poliklinik</title>
+<!--
+  PROTOTIPE tampilan antrian poli (data contoh / mock, belum tersambung database).
+  Sumber data produksi (SIMRS Khanza):
+    - daftar poli   : poliklinik (kd_poli, nm_poli)
+    - antrian hari  : reg_periksa (no_reg, nm_pasien, kd_poli, kd_dokter, tgl_registrasi, stts='Belum')
+    - panggilan     : antripoli (kd_poli, kd_dokter, no_rawat, status='1')
+  Panggilan suara: Web Speech API (Chrome) + chime WebAudio.
+-->
+<style>
+:root{
+  --bg:#070b14;
+  --panel:#0f172a;
+  --line:rgba(148,163,184,.14);
+  --txt:#e8eefb;
+  --muted:#8da0bf;
+  --fs-num:clamp(64px, 27cqw, 260px);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{
+  font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  background:
+    radial-gradient(1200px 700px at 15% -10%, rgba(56,189,248,.13), transparent 60%),
+    radial-gradient(900px 600px at 90% 110%, rgba(52,211,153,.10), transparent 60%),
+    var(--bg);
+  color:var(--txt);
+  overflow:hidden;
+  user-select:none;
+}
+body::before{
+  content:"";position:fixed;inset:0;pointer-events:none;
+  background-image:linear-gradient(rgba(148,163,184,.05) 1px,transparent 1px),
+                   linear-gradient(90deg,rgba(148,163,184,.05) 1px,transparent 1px);
+  background-size:64px 64px;
+  mask-image:radial-gradient(ellipse at 50% 40%,#000 40%,transparent 85%);
+}
+.app{position:relative;height:100%;display:flex;flex-direction:column;padding:14px 18px 10px;gap:12px}
+
+/* ---------- top bar ---------- */
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:20px;flex:0 0 auto}
+.brand{display:flex;align-items:center;gap:14px;min-width:0}
+.logo{
+  width:52px;height:52px;border-radius:14px;flex:0 0 auto;
+  display:grid;place-items:center;font:600 19px/1 Bahnschrift,"Segoe UI",sans-serif;
+  letter-spacing:.04em;color:#04121f;
+  background:linear-gradient(140deg,#7dd3fc,#34d399);
+  box-shadow:0 8px 24px rgba(52,211,153,.25), inset 0 1px 0 rgba(255,255,255,.5);
+  overflow:hidden;
+}
+.logo img{width:100%;height:100%;object-fit:contain;padding:3px;background:#fff}
+.brand h1{font-size:clamp(15px,1.25vw,26px);letter-spacing:.05em;font-weight:600;white-space:nowrap}
+.brand p{font-size:clamp(10px,.72vw,14px);letter-spacing:.22em;color:var(--muted);text-transform:uppercase;margin-top:3px}
+.topbar-right{display:flex;align-items:center;gap:12px}
+.clock{text-align:right;margin-right:6px}
+.clock strong{display:block;font:600 clamp(20px,1.9vw,40px)/1 Bahnschrift,"Segoe UI",sans-serif;letter-spacing:.04em;font-variant-numeric:tabular-nums}
+.clock span{font-size:clamp(10px,.72vw,14px);color:var(--muted);letter-spacing:.06em;text-transform:capitalize}
+.icon-btn{
+  width:40px;height:40px;border-radius:12px;border:1px solid var(--line);
+  background:rgba(148,163,184,.07);color:var(--txt);font-size:17px;cursor:pointer;
+  display:grid;place-items:center;transition:.18s;
+}
+.icon-btn:hover{background:rgba(148,163,184,.16);border-color:rgba(148,163,184,.3)}
+
+/* ---------- board ---------- */
+.board{flex:1 1 auto;min-height:0;display:flex;gap:14px}
+.board[data-count="1"] .poli{flex:1}
+.poli{
+  position:relative;flex:1 1 0;min-width:0;min-height:0;
+  display:flex;flex-direction:column;
+  border-radius:18px;border:1px solid var(--line);
+  background:
+    linear-gradient(180deg,color-mix(in srgb,var(--accent) 9%,transparent),transparent 34%),
+    linear-gradient(180deg,rgba(15,23,42,.92),rgba(8,13,24,.96));
+  box-shadow:0 18px 50px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.05);
+  overflow:hidden;container-type:size;
+  transition:box-shadow .3s,border-color .3s;
+}
+.poli::before{
+  content:"";position:absolute;inset:0 0 auto 0;height:3px;
+  background:linear-gradient(90deg,transparent,var(--accent),transparent);
+  opacity:.85;
+}
+.poli::after{
+  content:"";position:absolute;inset:auto -30% -55% -30%;height:60%;
+  background:radial-gradient(closest-side,color-mix(in srgb,var(--accent) 22%,transparent),transparent);
+  opacity:.5;pointer-events:none;
+}
+.poli.calling{border-color:color-mix(in srgb,var(--accent) 55%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent),0 20px 60px rgba(0,0,0,.5),0 0 90px color-mix(in srgb,var(--accent) 18%,transparent)}
+
+/* head */
+.poli-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:16px 18px 0;flex:0 0 auto;z-index:1}
+.poli-head .nm{
+  font-size:clamp(11px,.92vw,19px);font-weight:700;letter-spacing:.07em;line-height:1.25;
+  text-transform:uppercase;color:color-mix(in srgb,var(--accent) 82%,#fff);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.poli-head .dr{font-size:clamp(10px,.78vw,16px);color:var(--muted);margin-top:5px;letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.call{
+  flex:0 0 auto;display:flex;align-items:center;gap:7px;
+  border-radius:10px;border:1px solid color-mix(in srgb,var(--accent) 35%,transparent);
+  background:color-mix(in srgb,var(--accent) 12%,transparent);
+  color:color-mix(in srgb,var(--accent) 88%,#fff);
+  font:600 clamp(10px,.72vw,14px)/1 "Segoe UI",sans-serif;letter-spacing:.1em;text-transform:uppercase;
+  padding:9px 13px;cursor:pointer;transition:.18s;
+}
+.call:hover{background:color-mix(in srgb,var(--accent) 22%,transparent)}
+.call:active{transform:scale(.97)}
+.call svg{width:14px;height:14px;fill:currentColor}
+
+/* number */
+.numwrap{
+  flex:0 0 36%;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  padding:4px 12px 10px;cursor:pointer;z-index:1;position:relative;
+}
+.numwrap .lbl{font-size:clamp(8px,.62vw,12px);letter-spacing:.32em;color:var(--muted);text-transform:uppercase;margin-bottom:2px}
+.num{
+  font-family:Bahnschrift,"Segoe UI Variable Display","Segoe UI",sans-serif;
+  font-weight:600;font-size:var(--fs-num);line-height:.92;letter-spacing:.01em;
+  font-variant-numeric:tabular-nums;
+  background:linear-gradient(180deg,#fff 12%,color-mix(in srgb,var(--accent) 88%,#fff) 58%,color-mix(in srgb,var(--accent) 55%,#06101f) 100%);
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+  filter:drop-shadow(0 10px 26px color-mix(in srgb,var(--accent) 22%,transparent));
+  transition:transform .25s;
+}
+.numwrap:hover .num{transform:scale(1.02)}
+.poli.calling .num{animation:pulse .75s ease-in-out infinite alternate}
+@keyframes pulse{from{opacity:.6}to{opacity:1}}
+.who{
+  margin-top:8px;font-size:clamp(10px,.85vw,17px);letter-spacing:.06em;color:var(--txt);
+  max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.who small{color:var(--muted);letter-spacing:.14em;font-size:.78em;text-transform:uppercase}
+.hint{font-size:clamp(8px,.58vw,11px);color:rgba(141,160,191,.55);letter-spacing:.12em;margin-top:3px}
+
+/* wait list */
+.wait{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding:0 16px 12px;z-index:1}
+.wait-head{
+  display:flex;align-items:center;justify-content:space-between;
+  padding:8px 2px 7px;border-top:1px solid rgba(148,163,184,.12);
+  font-size:clamp(9px,.68vw,13px);letter-spacing:.2em;text-transform:uppercase;color:var(--muted);flex:0 0 auto;
+}
+.wait-head b{color:color-mix(in srgb,var(--accent) 80%,#fff);font-weight:600;letter-spacing:.05em}
+.rows{
+  --row-fs:16px;--row-gap:6px;
+  flex:1 1 auto;min-height:0;overflow:hidden;position:relative;
+}
+.rows-inner{height:100%;display:flex;flex-direction:column;min-height:0}
+.rows-group{
+  display:grid;grid-template-columns:1fr;grid-auto-rows:1fr;gap:var(--row-gap);
+  align-items:center;height:100%;min-height:0;
+}
+.board[data-count="1"] .rows:not(.scrolling) .rows-group{grid-template-columns:1fr 1fr;column-gap:26px}
+
+/* lebih dari batas baris -> daftar bergerak (loop) */
+.rows.scrolling .rows-inner{height:auto;animation:rowscroll var(--scroll-dur,15s) linear infinite}
+.rows.scrolling:hover .rows-inner{animation-play-state:paused}
+.rows.scrolling .rows-group{display:flex;flex-direction:column;gap:0;height:auto}
+.rows.scrolling .row{height:var(--row-h);flex:0 0 auto;align-items:center;margin-bottom:var(--row-gap)}
+@keyframes rowscroll{from{transform:translateY(0)}to{transform:translateY(-50%)}}
+.row{display:flex;align-items:baseline;gap:9px;font-size:var(--row-fs);line-height:1.15;min-width:0;border-radius:6px;cursor:pointer}
+.row:hover{background:rgba(148,163,184,.09)}
+.row.prev .rno{color:#fbbf24}
+.row .rno{
+  flex:0 0 auto;font-family:Bahnschrift,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;
+  color:color-mix(in srgb,var(--accent) 62%,#5d708f);font-size:.94em;letter-spacing:.03em;
+}
+.row .rnm{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#c9d6ea;letter-spacing:.02em}
+.row .rnm i{
+  color:#fbbf24;font-style:normal;font-size:10px;letter-spacing:.03em;margin-left:7px;
+  white-space:nowrap;opacity:.9;
+}
+.empty{color:rgba(141,160,191,.5);font-size:clamp(10px,.8vw,15px);letter-spacing:.1em;padding:6px 2px}
+
+/* kondisi gagal / belum siap */
+.fatal{
+  flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
+  border:1px dashed rgba(148,163,184,.3);border-radius:18px;background:rgba(15,23,42,.5);
+  color:var(--muted);text-align:center;padding:30px;line-height:1.6;
+}
+.fatal h2{color:#fbbf24;font-size:clamp(15px,1.4vw,24px);font-weight:600;letter-spacing:.04em}
+.fatal code{color:var(--txt);background:rgba(148,163,184,.12);padding:2px 7px;border-radius:5px}
+
+/* notifikasi singkat */
+#toast{
+  position:fixed;left:50%;bottom:64px;transform:translate(-50%,18px);
+  background:rgba(15,23,42,.96);border:1px solid rgba(251,191,36,.45);color:#fde68a;
+  padding:12px 20px;border-radius:12px;font-size:13px;line-height:1.45;max-width:min(720px,86vw);
+  box-shadow:0 18px 50px rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:.25s;z-index:60;text-align:center;
+}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+body.offline .poll{color:#f87171}
+
+/* ---------- footer ticker ---------- */
+.tickerbar{
+  flex:0 0 auto;display:flex;align-items:center;gap:14px;height:38px;
+  border:1px solid var(--line);border-radius:12px;background:rgba(10,16,28,.7);
+  padding:0 14px;overflow:hidden;
+}
+.live{display:flex;align-items:center;gap:7px;font-size:11px;letter-spacing:.22em;color:#f87171;flex:0 0 auto}
+.live i{width:7px;height:7px;border-radius:50%;background:#f87171;box-shadow:0 0 10px #f87171;animation:blink 1.6s infinite}
+@keyframes blink{50%{opacity:.25}}
+.ticker{flex:1 1 auto;overflow:hidden;white-space:nowrap;mask-image:linear-gradient(90deg,transparent,#000 4%,#000 96%,transparent)}
+.ticker div{display:inline-block;padding-left:100%;font-size:13px;color:#a8b8d1;letter-spacing:.04em;animation:slide 45s linear infinite}
+@keyframes slide{to{transform:translateX(-100%)}}
+.poll{font-size:10px;letter-spacing:.16em;color:rgba(141,160,191,.6);text-transform:uppercase;flex:0 0 auto}
+
+/* ---------- settings drawer ---------- */
+.scrim{position:fixed;inset:0;background:rgba(3,7,14,.66);backdrop-filter:blur(2px);opacity:0;pointer-events:none;transition:.25s;z-index:40}
+.scrim.open{opacity:1;pointer-events:auto}
+.drawer{
+  position:fixed;top:0;right:0;height:100%;width:min(400px,92vw);z-index:50;
+  background:linear-gradient(180deg,#0d1526,#080d18);border-left:1px solid var(--line);
+  box-shadow:-24px 0 70px rgba(0,0,0,.55);
+  transform:translateX(102%);transition:transform .3s cubic-bezier(.4,0,.2,1);
+  display:flex;flex-direction:column;padding:22px;gap:6px;
+}
+.drawer.open{transform:none}
+.drawer h2{font-size:17px;font-weight:600;letter-spacing:.03em}
+.drawer .sub{font-size:12px;color:var(--muted);margin-top:2px;margin-bottom:14px;line-height:1.5}
+.drawer .close{position:absolute;top:16px;right:16px}
+.poli-opt{
+  display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:11px;
+  border:1px solid transparent;cursor:pointer;transition:.15s;margin-bottom:4px;
+}
+.poli-opt:hover{background:rgba(148,163,184,.06)}
+.poli-opt.sel{background:rgba(148,163,184,.09);border-color:var(--line)}
+.poli-opt.dis{opacity:.35;cursor:not-allowed}
+.poli-opt .dot{width:10px;height:10px;border-radius:3px;background:var(--c);flex:0 0 auto;box-shadow:0 0 10px color-mix(in srgb,var(--c) 60%,transparent)}
+.poli-opt .txt{flex:1;min-width:0}
+.poli-opt .txt b{display:block;font-size:13px;font-weight:500;letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.poli-opt .txt span{font-size:11px;color:var(--muted)}
+.poli-opt .box{width:20px;height:20px;border-radius:6px;border:1px solid rgba(148,163,184,.4);display:grid;place-items:center;flex:0 0 auto;font-size:11px;color:#04121f}
+.poli-opt.sel .box{background:var(--c);border-color:var(--c)}
+.drawer .foot{margin-top:auto;font-size:11px;color:rgba(141,160,191,.6);line-height:1.6;border-top:1px solid var(--line);padding-top:14px}
+.voice{display:flex;align-items:center;gap:10px;margin-top:10px;font-size:11px;line-height:1.45;color:var(--muted)}
+.voice.warn{color:#fbbf24}
+.voice button{
+  flex:0 0 auto;border-radius:8px;border:1px solid rgba(148,163,184,.3);
+  background:rgba(148,163,184,.08);color:#dbe7f7;font-size:11px;letter-spacing:.06em;
+  padding:6px 10px;cursor:pointer;
+}
+.voice button:hover{background:rgba(148,163,184,.18)}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">RS</div>
+      <div>
+        <h1 id="hospName">RUMAH SAKIT KHANZA</h1>
+        <p>Instalasi Rawat Jalan &middot; Antrian Poliklinik</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <div class="clock">
+        <strong id="clockTime">00:00:00</strong>
+        <span id="clockDate">—</span>
+      </div>
+      <button class="icon-btn" id="btnFull" title="Layar penuh (F)">&#9974;</button>
+      <button class="icon-btn" id="btnCfg" title="Atur tampilan poli">&#9881;</button>
+    </div>
+  </header>
+
+  <main class="board" id="board" data-count="4"></main>
+
+  <footer class="tickerbar">
+    <div class="live"><i></i>LIVE</div>
+    <div class="ticker"><div id="tickerText">Selamat datang, mohon menunggu nomor antrian Anda dipanggil. Harap memperhatikan nomor dan nama yang tertera pada layar.</div></div>
+    <div class="poll" id="pollLabel">Mode contoh &middot; data statis</div>
+  </footer>
+</div>
+
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" id="drawer" aria-hidden="true">
+  <button class="icon-btn close" id="btnClose" title="Tutup">&#10005;</button>
+  <h2>Tampilan Poli</h2>
+  <p class="sub">Pilih poli yang ditampilkan pada layar. Maksimal <span id="maxNote">4</span> poli, minimal 1. Ukuran panel menyesuaikan otomatis.</p>
+  <div id="optList"></div>
+  <div class="voice" id="voiceNote"><span>Memeriksa suara…</span></div>
+  <div class="foot" id="cfgFoot">0/4 poli dipilih</div>
+</aside>
+
+<script>
+/* ============================================================
+   DATA CONTOH (mock) — nanti diganti hasil query:
+   SELECT r.no_reg, p.nm_pasien, r.jam_reg FROM reg_periksa r
+   JOIN pasien p ON p.no_rkm_medis=r.no_rkm_medis
+   WHERE r.tgl_registrasi=CURDATE() AND r.kd_poli=? AND r.stts='Belum'
+   ORDER BY r.no_reg
+   ============================================================ */
+const HOSPITAL = 'RUMAH SAKIT KHANZA';
+
+const pad = n => String(n).padStart(3,'0');
+const mk = (start, names) => names.map((nm,i)=>({no:pad(start+i), nm}));
+
+const MOCK_POLIS = [
+  { kd:'U0003', name:'Poliklinik Penyakit Dalam', short:'Poliklinik Penyakit Dalam',
+    dr:'dr. Hilyatul Nadia, Sp.PD', accent:'#34d399',
+    called:{no:'014', nm:'SUTRISNO'},
+    waiting: mk(15,['WINDIARTO','SITI AMINAH','BAMBANG SUTOPO','ENDANG WAHYUNI','JOKO PRASETYO','RATNA SARI','AGUS SUPRIYANTO','TITIK RAHAYU','SUHARDI','MARLINA','YUSUF HIDAYAT','LILIS SURYANI']) },
+
+  { kd:'U0002', name:'Poliklinik Anak', short:'Poliklinik Anak',
+    dr:'dr. Aisyah, Sp.A', accent:'#38bdf8',
+    called:{no:'009', nm:'NAYLA PUTRI'},
+    waiting: mk(10,['RAKA ADITYA','KHAIRA ZAHRA','FARHAN ALI','ALYA SEPTIANI','DIMAS PRAYOGA','SALSABILA','RIFQI HAKIM','NUR AZIZAH','BIMA ARDIANSYAH','ZAHRA NABILA']) },
+
+  { kd:'U0004', name:'Poliklinik Bedah', short:'Poliklinik Bedah',
+    dr:'dr. Qotrunnada, Sp.B', accent:'#fbbf24',
+    called:{no:'006', nm:'BAMBANG WIJAYA'},
+    waiting: mk(7,['HENDRA GUNAWAN','SRI MULYANI','ANDI KURNIAWAN','WAHYU SETIAWAN','RIZA FEBRIANA','TEGUH PURNOMO','NINING KARTIKA','SLAMET RIYADI']) },
+
+  { kd:'U0006', name:'Poliklinik Kulit & Kelamin', short:'Poliklinik Kulit dan Kelamin',
+    dr:'dr. Sri Rahma, Sp.KK', accent:'#c084fc',
+    called:{no:'003', nm:'DEWI LESTARI'},
+    waiting: mk(4,['MUHAMMAD FAUZI','ANITA PERMATASARI','RONI SAPUTRA','ELSA NOVITA','DEDI KUSWANTO','MEGA PUSPITA','IQBAL MAULANA','YUNI ASTUTI','ARIF BUDIMAN','NENENG HASANAH']) },
+
+  { kd:'U0012', name:'Poliklinik Jantung', short:'Poliklinik Jantung',
+    dr:'dr. Aditya Nugraha, Sp.JP', accent:'#fb7185',
+    called:{no:'007', nm:'SUKAMTO'},
+    waiting: mk(8,['HERMIN SETYOWATI','BUDI SANTOSO','KARTINI','WAWAN HERMAWAN','SRI HARTATI','DWI PRASETYO','YANTI SUSANTI','ACHMAD RIDWAN']) },
+
+  { kd:'U0005', name:'Poliklinik Mata', short:'Poliklinik Mata',
+    dr:'dr. Rina Kusuma, Sp.M', accent:'#22d3ee',
+    called:{no:'005', nm:'PARMIN'},
+    waiting: mk(6,['SUTATIK','SUMARNI','HARIYANTO','RUKMINI','TRI WAHYUDI','SITI KHOTIJAH','BAGUS SETIAWAN','WIWIK SUWARNI']) },
+
+  { kd:'U0009', name:'Poliklinik Umum', short:'Poliklinik Umum',
+    dr:'dr. Fajar Ramadhan', accent:'#a3e635',
+    called:{no:'021', nm:'ANGGI PRATAMA'},
+    waiting: mk(22,['DONI SETIAWAN','MIRA ANGGRAINI','SUPRIYADI','NUR HIDAYAH','EKO PRASETYO','FITRI HANDAYANI','GALIH PERMANA','SUSI SUSANTI','JAMALUDIN','RINI WULANDARI','HADI PURNOMO','SITI FATIMAH']) },
+
+  { kd:'U0011', name:'Poliklinik THT', short:'Poliklinik THT',
+    dr:'dr. Bayu Anggara, Sp.THT', accent:'#f97316',
+    called:{no:'002', nm:'MULYONO'},
+    waiting: mk(3,['SRI WAHYUNI','TRI HARYANTO','NURUL AINI','DANI RAMDHAN','LESTARI NINGSIH','AHMAD SUBEKTI']) }
+];
+
+/* ---------------- state ---------------- */
+const IS_HTTP = /^https?:$/.test(location.protocol);
+let DISPLAY = (new URLSearchParams(location.search).get('display') || '').toUpperCase();
+let KEY = 'antrianPoli.shown.v1.' + (IS_HTTP ? (DISPLAY || 'live') : 'mock');
+let ACCENTS = ['#34d399','#38bdf8','#fbbf24','#c084fc','#fb7185','#22d3ee','#a3e635','#f97316'];
+let CFG = {
+  poll_ms: 3000, max_poli: 4, default_poli: [], max_rows: 10, scroll_row_ms: 1500,
+  speech: {rate: 0.92, repeat: 2, chime: true}
+};
+const maxPoli = () => Math.max(1, Math.min(4, Number(CFG.max_poli) || 4));
+const maxRows = () => Math.max(1, Math.min(20, Number(CFG.max_rows) || 10));
+const scrollRowMs = () => Math.max(600, Math.min(6000, Number(CFG.scroll_row_ms) || 1500));
+
+let POLIS = [];                 // poli aktif (mock atau hasil server)
+let LIVE = false;
+const byKd = kd => POLIS.find(p=>p.kd===kd);
+let shown = [];
+const calls = {};               // kd -> waktu mulai panggil (ms)
+const lastPost = {};            // kd -> waktu tombol Panggil terakhir (anti klik ganda)
+const scrollStart = {};         // kd -> indeks awal daftar yang bergerak
+const queueState = {};          // kd -> {called, waiting}
+let seenCall = {};              // kd -> id panggilan yang sudah diumumkan
+let lastSig = '';
+const speechQ = []; let speaking = false;
+
+/* ---------------- render ---------------- */
+const board = document.getElementById('board');
+const esc = s => String(s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function rowHtml(x){
+  const tag = x.dipanggil ? '<i>sudah dipanggil</i>' : '';
+  return `<div class="row${x.dipanggil?' prev':''}" data-no="${esc(x.no)}"${x.no_rawat?` data-row="${esc(x.no_rawat)}"`:''} title="Klik untuk memanggil pasien ini">`+
+         `<span class="rno">${esc(x.no)}</span><span class="rnm">${esc(x.nm)}${tag}</span></div>`;
+}
+function rowSliceHtml(kd, start, count){
+  const w = (queueState[kd] || {}).waiting || [];
+  const n = w.length;
+  if(!n) return '';
+  let out = '';
+  for(let i=0;i<count;i++){
+    const it = w[((start + i) % n + n) % n];
+    if(it) out += rowHtml(it);
+  }
+  return out;
+}
+
+function render(){
+  board.dataset.count = shown.length;
+  board.innerHTML = shown.map(kd=>{
+    const p = byKd(kd);
+    if(!p) return '';
+    const q = queueState[kd] || {called:null, waiting:[]};
+    const called = q.called;
+    const w = q.waiting || [];
+    const scrolling = w.length > maxRows();
+    if(scrolling) scrollStart[kd] = 0;
+    const rowsInner = !w.length
+      ? '<div class="empty">Tidak ada antrian menunggu</div>'
+      : '<div class="rows-inner">'+
+          '<div class="rows-group">'+(scrolling ? rowSliceHtml(kd, 0, maxRows()) : w.map(rowHtml).join(''))+'</div>'+
+          (scrolling ? '<div class="rows-group" aria-hidden="true">'+rowSliceHtml(kd, maxRows(), maxRows())+'</div>' : '')+
+        '</div>';
+    return `
+    <section class="poli" data-kd="${p.kd}" style="--accent:${p.accent}">
+      <div class="poli-head">
+        <div style="min-width:0">
+          <div class="nm">${esc(p.name)}</div>
+          <div class="dr">${esc(p.dr || '')}</div>
+        </div>
+        <button class="call" data-call="${p.kd}" title="Panggil antrian berikutnya">
+          <svg viewBox="0 0 24 24"><path d="M3 10v4h4l5 4V6L7 10H3zm13.5 2a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg>
+          Panggil
+        </button>
+      </div>
+      <div class="numwrap" data-again="${p.kd}" title="Klik untuk panggil ulang nomor ini">
+        <div class="lbl">Nomor Antrian</div>
+        <div class="num">${called ? esc(called.no) : '&mdash;'}</div>
+        <div class="who">${called
+          ? `<small>Dipanggil</small> &nbsp;${esc(called.nm)}`
+          : `<small>Belum ada panggilan</small>`}</div>
+        <div class="hint">${called ? 'klik nomor untuk panggil ulang' : 'tekan Panggil untuk memulai'}</div>
+      </div>
+      <div class="wait">
+        <div class="wait-head"><span>Menunggu panggilan</span><b>${(q.waiting||[]).length} orang</b></div>
+        <div class="rows${scrolling?' scrolling':''}">${rowsInner}</div>
+      </div>
+    </section>`;
+  }).join('');
+  fitAll();
+  setTimeout(fitAll, 150);
+}
+
+/* auto-fit ukuran baris daftar nama agar tidak terpotong */
+function applyRows(el, fs){
+  el.style.setProperty('--row-fs', fs.toFixed(1)+'px');
+  const gap = Math.max(3, fs*0.24);
+  el.style.setProperty('--row-gap', gap.toFixed(1)+'px');
+  if(el.classList.contains('scrolling')){
+    const H = el.clientHeight;
+    const rowH = Math.max(fs*1.12, (H - maxRows()*gap)/maxRows());
+    el.style.setProperty('--row-h', rowH.toFixed(1)+'px');
+    el.style.setProperty('--scroll-dur', (maxRows()*scrollRowMs())+'ms');
+  }
+}
+function fitRows(el){
+  const group = el.querySelector('.rows-group');
+  const rows = group ? [...group.querySelectorAll('.row')] : [];
+  if(!rows.length) return 0;
+  const scrolling = el.classList.contains('scrolling');
+  const cols = (!scrolling && board.dataset.count==='1') ? 2 : 1;
+  const perCol = scrolling ? maxRows() : Math.ceil(rows.length/cols);
+  const cap = board.dataset.count==='1' ? 46 : board.dataset.count==='2' ? 34 : 28;
+  let fs = Math.max(10.5, Math.min(cap,
+    scrolling ? (el.clientHeight/maxRows())*0.66 : el.clientHeight/perCol/1.35));
+  applyRows(el, fs);
+  // susutkan bila ada nama panjang yang terpotong (…)
+  const tooWide = ()=>rows.some(r=>{ const n=r.querySelector('.rnm'); return n && n.scrollWidth > n.clientWidth+1; });
+  for(let i=0;i<12 && fs>10 && tooWide();i++){
+    fs = Math.max(10, fs*0.94);
+    applyRows(el, fs);
+  }
+  // daftar diam: susutkan bila baris meluber keluar panel
+  if(!scrolling){
+    for(let i=0;i<14 && el.scrollHeight > el.clientHeight+1;i++){
+      fs = Math.max(10, fs*0.94);
+      applyRows(el, fs);
+    }
+  }
+  return fs;
+}
+/* samakan ukuran nama antar panel agar sejajar */
+function fitAll(){
+  const els=[...board.querySelectorAll('.rows')].filter(el=>el.querySelector('.row'));
+  if(!els.length) return;
+  let min=Infinity;
+  els.forEach(el=>{ const fs=fitRows(el); if(fs) min=Math.min(min,fs); });
+  if(min<Infinity) els.forEach(el=>applyRows(el,min));
+}
+
+/* ---------------- suara ---------------- */
+const DIGIT = ['nol','satu','dua','tiga','empat','lima','enam','tujuh','delapan','sembilan'];
+const digitWords = no => String(no).replace(/\D/g,'').split('').map(d=>DIGIT[+d]).join(' ');
+
+let audioCtx;
+function chime(){
+  try{
+    audioCtx = audioCtx || new (window.AudioContext||window.webkitAudioContext)();
+    if(audioCtx.state==='suspended') audioCtx.resume();
+    const t0 = audioCtx.currentTime;
+    [[988,0,.45],[740,.19,.75]].forEach(([f,d,dur])=>{
+      const o=audioCtx.createOscillator(), g=audioCtx.createGain();
+      o.type='sine'; o.frequency.value=f;
+      g.gain.setValueAtTime(0.0001,t0+d);
+      g.gain.exponentialRampToValueAtTime(.35,t0+d+.02);
+      g.gain.exponentialRampToValueAtTime(.0001,t0+d+dur);
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(t0+d); o.stop(t0+d+dur+.05);
+    });
+  }catch(e){ console.warn('chime gagal',e); }
+}
+
+let voice = null;
+function pickVoice(){
+  if(voice) return voice;
+  const vs = speechSynthesis.getVoices() || [];
+  const id = vs.filter(v=>/^id(-|_)/i.test(v.lang));
+  voice = id.find(v=>/google/i.test(v.name)) || id.find(v=>/andika|gadis|indonesia/i.test(v.name)) || id[0] || null;
+  return voice;
+}
+if('speechSynthesis' in window){
+  speechSynthesis.addEventListener?.('voiceschanged', ()=>{ voice=null; pickVoice(); if(typeof renderVoice==='function') renderVoice(); });
+}
+
+/* status suara + tombol tes di panel pengaturan */
+const voiceNote = document.getElementById('voiceNote');
+function renderVoice(){
+  const v = pickVoice();
+  voiceNote.classList.toggle('warn', !v);
+  voiceNote.innerHTML = v
+    ? `<span>Suara: <b>${esc(v.name)}</b></span><button type="button" id="btnTest">Tes suara</button>`
+    : `<span>Suara Bahasa Indonesia belum tersedia di Chrome ini. Tambahkan paket bahasa Indonesia di Windows (Settings &gt; Time &amp; language) agar panggilan terdengar jelas.</span><button type="button" id="btnTest">Tes</button>`;
+  document.getElementById('btnTest').onclick = ()=>{
+    try{ speechSynthesis.cancel(); }catch(e){}
+    speak('Nomor antrian nol satu dua, atas nama budi santoso, silakan menuju poliklinik penyakit dalam.');
+  };
+}
+
+function speak(text, onend){
+  if(!('speechSynthesis' in window)){ setTimeout(onend||(()=>{}), 1200); return; }
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang='id-ID'; u.rate=CFG.speech?.rate || .92; u.pitch=1; u.volume=1;
+  const v = pickVoice(); if(v) u.voice = v;
+  u.onend = ()=>onend && onend();
+  u.onerror = ()=>onend && onend();
+  speechSynthesis.speak(u);
+}
+
+/* nama pasien di database tersimpan HURUF BESAR — kecilkan agar tidak dieja per huruf */
+const forSpeech = s => String(s).toLowerCase();
+
+function announce(kd, repeat){
+  const p = byKd(kd), q = queueState[kd];
+  if(!p || !q || !q.called) return;
+  const body = `Nomor antrian ${digitWords(q.called.no)}, atas nama ${forSpeech(q.called.nm)}, silakan menuju ${String(p.short).replace(/&/g,'dan')}.`;
+  const times = Math.max(1, Number(repeat) || 1);
+  for(let i=0;i<times;i++) speechQ.push({text:body, kd});
+  speakNext();
+}
+/* antrean suara: panggilan dari beberapa poli tidak saling memotong */
+function speakNext(){
+  if(speaking || !speechQ.length) return;
+  if(!('speechSynthesis' in window)){ speechQ.length=0; return; }
+  speaking = true;
+  const item = speechQ.shift();
+  const u = new SpeechSynthesisUtterance(item.text);
+  u.lang='id-ID'; u.rate=CFG.speech?.rate || .92; u.pitch=1; u.volume=1;
+  const v = pickVoice(); if(v) u.voice = v;
+  const finish = ()=>{
+    speaking = false;
+    if(item.kd && !speechQ.some(x=>x.kd===item.kd)) done(item.kd);
+    speakNext();
+  };
+  u.onend = finish; u.onerror = finish;
+  speechSynthesis.speak(u);
+}
+/* selesai panggil — tampilan tetap menyala minimal 4 detik */
+function done(kd){
+  const el=board.querySelector(`.poli[data-kd="${kd}"]`);
+  const sisa = 4000 - (Date.now() - (calls[kd]||0));
+  if(sisa > 0){ setTimeout(()=>done(kd), sisa); return; }
+  calls[kd]=false;
+  if(el) el.classList.remove('calling');
+}
+
+/* panggil pasien berikutnya (tombol Panggil / tombol angka 1-4) */
+async function callNext(kd){
+  const q = queueState[kd];
+  if(!q) return;
+  // boleh memanggil pasien berikutnya walau pengumuman sebelumnya masih berbunyi;
+  // hanya klik ganda dalam 1,5 detik yang diabaikan
+  if(Date.now() - (lastPost[kd] || 0) < 1500) return;
+  lastPost[kd] = Date.now();
+  if(!(q.waiting||[]).length){
+    shake(kd);
+    speechQ.push({text:'Tidak ada antrian yang menunggu.'});
+    speakNext();
+    return;
+  }
+  // lewati pasien yang sudah pernah dipanggil; mereka tetap tampil di daftar
+  const next = q.waiting.find(w=>!w.dipanggil);
+  if(!next){
+    shake(kd);
+    toast('Semua pasien di poli ini sudah pernah dipanggil. Klik nama pasien untuk panggil ulang.', 6000);
+    return;
+  }
+  if(LIVE){ return liveCall(kd, next); }
+  q.waiting.splice(q.waiting.indexOf(next),1);
+  queueState[kd].called = next;
+  render();
+  ring(kd);
+}
+/* panggil pasien tertentu dengan mengklik namanya di daftar */
+async function callPatient(kd, noRawat, no){
+  const q = queueState[kd];
+  if(!q) return;
+  if(Date.now() - (lastPost[kd] || 0) < 1500) return;
+  lastPost[kd] = Date.now();
+  if(LIVE && noRawat){ return liveCall(kd, {no_rawat: noRawat}); }
+  const i = (q.waiting||[]).findIndex(w=>w.no===no);
+  if(i < 0) return;
+  queueState[kd].called = q.waiting.splice(i,1)[0];
+  render();
+  ring(kd);
+}
+/* panggil ulang nomor yang sedang tampil */
+async function callAgain(kd){
+  const q = queueState[kd];
+  if(!q || !q.called || calls[kd]) return;
+  if(LIVE){ return liveCall(kd, q.called); }
+  ring(kd);
+}
+function shake(kd){
+  const el=board.querySelector(`.poli[data-kd="${kd}"]`);
+  if(el){ el.animate([{transform:'translateX(0)'},{transform:'translateX(-5px)'},{transform:'translateX(5px)'},{transform:'translateX(0)'}],{duration:260}); }
+}
+/* panggil lewat mekanisme SIMRS: INSERT antrian_panggil_ralan (sama dengan DlgKasirRalan) */
+async function liveCall(kd, target){
+  try{
+    const r = await fetch('api.php?action=panggil&display=' + encodeURIComponent(DISPLAY), {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({no_rawat: target.no_rawat, display: DISPLAY})
+    });
+    const d = await r.json().catch(()=>({ok:false, error:'Balasan server tidak valid.'}));
+    if(!d.ok){ toast(d.error || 'Gagal memanggil pasien.'); return; }
+    if(d.warning) toast(d.warning, 7000);
+    await poll();
+  }catch(e){
+    toast('Gagal menghubungi server: ' + e.message);
+  }
+}
+function ring(kd){
+  calls[kd]=Date.now();
+  const el=board.querySelector(`.poli[data-kd="${kd}"]`);
+  if(el) el.classList.add('calling');
+  if(CFG.speech?.chime !== false) chime();
+  setTimeout(()=>announce(kd, CFG.speech?.repeat || 1), 700);
+  // pengaman bila onend tidak terpanggil (mis. tab tidak fokus)
+  setTimeout(()=>{ if(calls[kd]) done(kd); }, 18000);
+}
+
+/* ---------------- interaksi ---------------- */
+board.addEventListener('click', e=>{
+  const b = e.target.closest('[data-call]');
+  if(b){ callNext(b.dataset.call); return; }
+  const a = e.target.closest('[data-again]');
+  if(a){ callAgain(a.dataset.again); return; }
+  const r = e.target.closest('.row');
+  if(r){
+    const p = r.closest('.poli');
+    if(p) callPatient(p.dataset.kd, r.dataset.row, r.dataset.no);
+  }
+});
+
+/* daftar yang bergerak: setelah satu putaran, geser jendela daftar */
+board.addEventListener('animationiteration', e=>{
+  if(e.animationName !== 'rowscroll') return;
+  const wrap = e.target.closest('.rows.scrolling');
+  if(!wrap) return;
+  const kd = wrap.closest('.poli').dataset.kd;
+  const n = ((queueState[kd]||{}).waiting||[]).length;
+  if(n <= maxRows()) return;
+  scrollStart[kd] = ((scrollStart[kd]||0) + maxRows()) % n;
+  const groups = wrap.querySelectorAll('.rows-group');
+  if(groups.length === 2){
+    groups[0].innerHTML = rowSliceHtml(kd, scrollStart[kd], maxRows());
+    groups[1].innerHTML = rowSliceHtml(kd, scrollStart[kd] + maxRows(), maxRows());
+  }
+});
+
+document.addEventListener('keydown', e=>{
+  if(e.key==='Escape'){ closeDrawer(); return; }
+  if(/^[1-4]$/.test(e.key) && shown[+e.key-1]) callNext(shown[+e.key-1]);
+  if(e.key==='f'||e.key==='F') toggleFull();
+});
+
+/* ---------------- jam & tanggal ---------------- */
+function tick(){
+  const d=new Date();
+  document.getElementById('clockTime').textContent =
+    d.toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',second:'2-digit'}).replace(/\./g,':');
+  document.getElementById('clockDate').textContent =
+    d.toLocaleDateString('id-ID',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+}
+tick(); setInterval(tick,1000);
+
+/* ---------------- pengaturan poli ---------------- */
+const drawer=document.getElementById('drawer'), scrim=document.getElementById('scrim');
+const optList=document.getElementById('optList'), cfgFoot=document.getElementById('cfgFoot');
+
+function renderOptions(){
+  optList.innerHTML = POLIS.map(p=>{
+    const sel = shown.includes(p.kd);
+    const dis = !sel && shown.length>=maxPoli();
+    const q = queueState[p.kd] || {waiting:[]};
+    return `<div class="poli-opt ${sel?'sel':''} ${dis?'dis':''}" data-opt="${p.kd}" style="--c:${p.accent}">
+      <span class="dot"></span>
+      <span class="txt"><b>${esc(p.name)}</b><span>${esc(p.dr || '')}${p.dr?' · ':''}${q.waiting.length} menunggu</span></span>
+      <span class="box">${sel?'&#10003;':''}</span>
+    </div>`;
+  }).join('');
+  cfgFoot.textContent = `${shown.length}/${maxPoli()} poli dipilih · pengaturan tersimpan otomatis`;
+}
+function openDrawer(){ renderOptions(); renderVoice(); drawer.classList.add('open'); scrim.classList.add('open'); drawer.setAttribute('aria-hidden','false'); }
+function closeDrawer(){ drawer.classList.remove('open'); scrim.classList.remove('open'); drawer.setAttribute('aria-hidden','true'); }
+
+document.getElementById('btnCfg').onclick=openDrawer;
+document.getElementById('btnClose').onclick=closeDrawer;
+scrim.onclick=closeDrawer;
+
+optList.addEventListener('click', e=>{
+  const o=e.target.closest('[data-opt]'); if(!o) return;
+  const kd=o.dataset.opt;
+  if(shown.includes(kd)){
+    if(shown.length===1) return;             // minimal 1 poli
+    shown=shown.filter(x=>x!==kd);
+  }else{
+    if(shown.length>=maxPoli()) return;       // maksimal sesuai config
+    shown.push(kd);
+  }
+  localStorage.setItem(KEY, JSON.stringify(shown));
+  render(); renderOptions();
+});
+
+/* ---------------- layar penuh ---------------- */
+function toggleFull(){
+  if(!document.fullscreenElement){ document.documentElement.requestFullscreen?.(); }
+  else document.exitFullscreen?.();
+}
+document.getElementById('btnFull').onclick=toggleFull;
+
+/* ---------------- ukuran dinamis saat window berubah ---------------- */
+let rt;
+addEventListener('resize', ()=>{ clearTimeout(rt); rt=setTimeout(fitAll,150); });
+
+/* ================= mode data: contoh (file://) atau SIMRS (http) ================= */
+function startMock(){
+  POLIS = MOCK_POLIS;
+  shown = JSON.parse(localStorage.getItem(KEY) || 'null');
+  if(!Array.isArray(shown) || !shown.length) shown = ['U0003','U0002','U0004','U0006'];
+  shown = shown.filter(kd=>byKd(kd)).slice(0,4);
+  if(!shown.length) shown = [POLIS[0].kd];
+  POLIS.forEach(p=>{
+    queueState[p.kd] = {
+      called: p.called ? {...p.called} : null,
+      waiting: p.waiting.map(x=>({...x}))
+    };
+  });
+  document.getElementById('hospName').textContent = HOSPITAL;
+  render();
+}
+
+const apiUrl = p => 'api.php?' + new URLSearchParams(p).toString();
+async function getJSON(params){
+  const r = await fetch(apiUrl(params), {cache:'no-store'});
+  const d = await r.json().catch(()=>null);
+  if(!d) throw new Error('Balasan server tidak valid');
+  return d;
+}
+
+function applyMeta(m){
+  const h = m.hospital || {};
+  if(h.name) document.getElementById('hospName').textContent = h.name;
+  if(h.logo){
+    const lg = document.querySelector('.logo');
+    lg.textContent = '';
+    lg.style.background = '#fff';
+    const img = document.createElement('img');
+    img.src = h.logo; img.alt = 'Logo';
+    lg.appendChild(img);
+  }
+  if(m.settings && typeof m.settings === 'object'){
+    CFG = Object.assign(CFG, m.settings);
+    if(Array.isArray(CFG.accents) && CFG.accents.length) ACCENTS = CFG.accents;
+    const note = document.getElementById('maxNote');
+    if(note) note.textContent = maxPoli();
+  }
+  if(m.runtext) document.getElementById('tickerText').textContent = m.runtext;
+  else if(CFG.ticker_fallback) document.getElementById('tickerText').textContent = CFG.ticker_fallback;
+  if(m.display){
+    DISPLAY = String(m.display.kd_display || DISPLAY).toUpperCase();
+    KEY = 'antrianPoli.shown.v1.' + DISPLAY;
+    if(m.display.nm) document.title = 'Antrian · ' + m.display.nm;
+  }
+}
+
+function applyStatus(d){
+  const list = Array.isArray(d.polis) ? d.polis : [];
+  POLIS = list.map((p,i)=>({
+    kd:p.kd, name:p.nm, short:p.nm, dr:p.dokter || '',
+    accent: ACCENTS[i % ACCENTS.length]
+  }));
+
+  if(!POLIS.length){
+    showFatal('Belum ada poli yang dipetakan ke display <b>' + esc(DISPLAY) + '</b>.<br>Atur pemetaan poli di <code>mapping.php</code>.');
+    return;
+  }
+
+  if(!shown.length){
+    const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
+    shown = Array.isArray(saved) ? saved.filter(kd=>byKd(kd)) : [];
+    if(!shown.length){
+      const pref = (CFG.default_poli || []).filter(kd=>byKd(kd));
+      shown = pref.length ? pref : POLIS.map(p=>p.kd);
+    }
+  }
+  shown = shown.filter(kd=>byKd(kd)).slice(0, maxPoli());
+  if(!shown.length) shown = [POLIS[0].kd];
+
+  const fresh = [];
+  list.forEach(p=>{
+    queueState[p.kd] = {
+      called: p.called ? {...p.called} : null,
+      waiting: (p.waiting || []).map(w=>({...w}))
+    };
+    const id = p.called ? Number(p.called.id) || 0 : 0;
+    const known = Object.prototype.hasOwnProperty.call(seenCall, p.kd);
+    if(id && known && id > seenCall[p.kd] && shown.includes(p.kd)) fresh.push(p.kd);
+    if(!known || id > seenCall[p.kd]) seenCall[p.kd] = id;
+  });
+
+  const sig = JSON.stringify(shown.map(kd=>{
+    const q = queueState[kd] || {};
+    const c = q.called, w = q.waiting || [];
+    return [kd, c ? c.id : 0, c ? c.no : '', w.length, w.length ? w[w.length-1].no : ''];
+  }));
+  if(sig !== lastSig){ lastSig = sig; render(); }
+
+  // panggil baru -> animasi + suara (dari tombol layar maupun dari Kasir Ralan)
+  fresh.forEach((kd,i)=>setTimeout(()=>{ if(queueState[kd] && queueState[kd].called) ring(kd); }, 300 + i*150));
+}
+
+async function poll(){
+  try{
+    const d = await getJSON({action:'status', display:DISPLAY, _:Date.now()});
+    if(!d.ok) throw new Error(d.error || 'Status gagal dimuat');
+    applyStatus(d);
+    document.body.classList.remove('offline');
+    document.getElementById('pollLabel').textContent = `Sumber: SIMRS · refresh ${Math.round((CFG.poll_ms || 3000)/1000)}s`;
+    return true;
+  }catch(e){
+    document.body.classList.add('offline');
+    document.getElementById('pollLabel').textContent = 'Terputus · mencoba lagi…';
+    console.warn('poll gagal:', e.message);
+    return false;
+  }
+}
+
+function showFatal(html){
+  board.dataset.count = '1';
+  board.innerHTML = `<div class="fatal"><h2>Display belum siap</h2><p>${html}</p></div>`;
+}
+
+let toastTimer;
+function toast(msg, ms=4500){
+  let el = document.getElementById('toast');
+  if(!el){ el = document.createElement('div'); el.id = 'toast'; document.body.appendChild(el); }
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>el.classList.remove('show'), ms);
+}
+
+async function boot(){
+  if(!IS_HTTP){ startMock(); return; }
+  try{
+    const meta = await getJSON({action:'meta', display:DISPLAY});
+    if(!meta.ok) throw new Error(meta.error || 'Data display gagal dimuat');
+    applyMeta(meta);
+    LIVE = true;
+    const ok = await poll();
+    if(!ok && !board.children.length){
+      showFatal('Gagal memuat data antrian dari server.<br><small>Periksa koneksi database dan kode display.</small>');
+    }
+    // tetap polling supaya layar pulih sendiri setelah gangguan
+    setInterval(poll, Math.max(1000, Number(CFG.poll_ms) || 3000));
+  }catch(e){
+    showFatal('Gagal memuat data antrian.<br><small>' + esc(e.message) + '</small>');
+  }
+}
+boot();
+</script>
+</body>
+</html>
