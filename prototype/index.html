@@ -266,6 +266,14 @@ body.offline .poll{color:#f87171}
 .poli-opt .box{width:20px;height:20px;border-radius:6px;border:1px solid rgba(148,163,184,.4);display:grid;place-items:center;flex:0 0 auto;font-size:11px;color:#04121f}
 .poli-opt.sel .box{background:var(--c);border-color:var(--c)}
 .drawer .foot{margin-top:auto;font-size:11px;color:rgba(141,160,191,.6);line-height:1.6;border-top:1px solid var(--line);padding-top:14px}
+.drawer-menu{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;
+  padding:11px 12px;border:1px solid var(--line);border-radius:11px;
+  background:rgba(148,163,184,.07);color:var(--txt);text-decoration:none;font-size:12.5px;
+  transition:.15s;
+}
+.drawer-menu:hover{background:rgba(148,163,184,.14);border-color:rgba(148,163,184,.32)}
+.drawer-menu span{color:var(--muted);font-size:11px}
 .voice{display:flex;align-items:center;gap:10px;margin-top:10px;font-size:11px;line-height:1.45;color:var(--muted)}
 .voice.warn{color:#fbbf24}
 .voice button{
@@ -318,6 +326,7 @@ body.offline .poll{color:#f87171}
   <p class="sub">Pilih poli yang ditampilkan pada layar. Maksimal <span id="maxNote">4</span> poli, minimal 1. Ukuran panel menyesuaikan otomatis.</p>
   <div id="optList"></div>
   <div class="voice" id="voiceNote"><span>Memeriksa suara…</span></div>
+  <a class="drawer-menu" href="mapping.php">Mapping area poli <span>&rarr;</span></a>
   <div class="foot" id="cfgFoot">0/4 poli dipilih</div>
 </aside>
 

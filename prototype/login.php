@@ -13,7 +13,13 @@ $operators = is_array($SEC['operators'] ?? null) ? $SEC['operators'] : [];
 $display = strtoupper(trim((string)($_GET['display'] ?? $_POST['display'] ?? '')));
 if ($display === '') $display = strtoupper(trim((string)($CONFIG['display'] ?? '')));
 if (!preg_match('/^[A-Z0-9_-]{1,10}$/', $display)) $display = '';
-$back = 'index.html' . ($display !== '' ? '?display=' . rawurlencode($display) : '');
+
+/* hanya tujuan yang dikenal, supaya tidak bisa dipakai open redirect */
+$nextRaw = (string)($_GET['next'] ?? $_POST['next'] ?? '');
+$next    = in_array($nextRaw, ['mapping.php'], true) ? $nextRaw : '';
+$isMap   = $next === 'mapping.php';
+
+$back = $next !== '' ? $next : 'index.html' . ($display !== '' ? '?display=' . rawurlencode($display) : '');
 
 if (operator() !== null) {
     header('Location: ' . $back);
@@ -129,7 +135,9 @@ foreach ($operators as $entry) {
   </div>
 
   <h2>Masuk operator</h2>
-  <p class="sub">Diperlukan hanya untuk memanggil pasien dari layar ini. Layar tetap dapat menampilkan antrian tanpa login.</p>
+  <p class="sub"><?= $isMap
+    ? 'Diperlukan untuk mengatur mapping area poli. Setelah masuk Anda kembali ke halaman mapping.'
+    : 'Diperlukan hanya untuk memanggil pasien dari layar ini. Layar tetap dapat menampilkan antrian tanpa login.' ?></p>
 
   <?php if ($error !== ''): ?>
     <div class="err" role="alert"><?= htmlspecialchars($error, ENT_QUOTES) ?></div>
@@ -143,6 +151,7 @@ foreach ($operators as $entry) {
   <form method="post" action="login.php" autocomplete="on">
     <input type="hidden" name="csrf" value="<?= htmlspecialchars(csrf_token(), ENT_QUOTES) ?>">
     <input type="hidden" name="display" value="<?= htmlspecialchars($display, ENT_QUOTES) ?>">
+    <input type="hidden" name="next" value="<?= htmlspecialchars($next, ENT_QUOTES) ?>">
 
     <label for="username">Username</label>
     <input id="username" name="username" type="text" required autofocus maxlength="50"
@@ -156,7 +165,7 @@ foreach ($operators as $entry) {
   </form>
 
   <p class="note">Akun operator diatur di <code>config.php</code>. Ganti password bawaan sebelum dipakai di produksi.</p>
-  <a class="back" href="<?= htmlspecialchars($back, ENT_QUOTES) ?>">&larr; Kembali ke layar antrian</a>
+  <a class="back" href="<?= htmlspecialchars($back, ENT_QUOTES) ?>">&larr; <?= $isMap ? 'Kembali ke mapping area' : 'Kembali ke layar antrian' ?></a>
 </main>
 </body>
 </html>
